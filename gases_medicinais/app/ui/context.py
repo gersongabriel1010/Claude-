@@ -11,6 +11,9 @@ class AppContext:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self._listeners = []
+        # Definido pela janela principal: abre a aba Nova Movimentação pronta
+        # para registrar o inventário do item informado (recebe o id do item).
+        self.abrir_inventario = None
 
     def subscribe(self, callback) -> None:
         self._listeners.append(callback)

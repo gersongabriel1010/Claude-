@@ -23,7 +23,7 @@ gases_medicinais/
 │   ├── config.py          # configuração local (caminho do banco)
 │   ├── db.py               # acesso ao banco de dados (SQLite)
 │   ├── export.py          # exportação CSV/Excel
-│   └── ui/                # telas (Tkinter)
+│   └── ui/                # telas (Tkinter); editar_dialog.py = edição/estorno
 ├── tests/
 │   └── test_app_flow.py   # testes funcionais de ponta a ponta
 ├── run_app.py              # script de entrada (dev e PyInstaller)
@@ -32,6 +32,20 @@ gases_medicinais/
 ├── build_linux.sh         # gera o executável no Linux (dev/teste)
 └── requirements.txt
 ```
+
+## Versão 1.2 (dezembro/2026)
+
+- Campo **OS Arkmeds**, obrigatório nas saídas, com filtro no histórico e
+  destaque das saídas antigas que ainda não têm OS.
+- **Inventário** (contagem física). Itens sem inventário aparecem como
+  "Não contado" e nunca ficam com estoque negativo. O saldo de um item
+  contado é a última contagem + entradas − saídas registradas depois dela.
+- **Edição de lançamentos**, com registro de alterações (tabela
+  `movimentacoes_alteracoes`), e **estorno** em vez de exclusão.
+- Migração automática do banco 1.0/1.1, com cópia de segurança antes
+  (`PRAGMA user_version` = 2).
+- `build_windows.bat` usa um ambiente virtual limpo (`.venv-build`), e o
+  `.exe` cai de ~120 MB para ~42 MB.
 
 ## Rodando em modo desenvolvimento
 

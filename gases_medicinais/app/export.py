@@ -6,17 +6,19 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 HEADERS = [
-    "Data/Hora", "Tipo", "Item", "Quantidade", "Solicitante/Retirou",
+    "Nº", "Data/Hora", "Tipo", "Item", "Quantidade", "OS Arkmeds", "Solicitante/Retirou",
     "Setor", "Nº Série/Patrimônio", "Responsável pelo Registro", "Observação",
+    "Situação", "Estornado por", "Motivo do estorno", "Última alteração",
 ]
 
 
 def _row_to_values(mov) -> list:
-    tipo_label = "Entrada" if mov.tipo == "ENTRADA" else "Saída"
     return [
-        mov.data_hora, tipo_label, mov.item_nome, mov.quantidade,
-        mov.solicitante, mov.setor, mov.numero_serie,
+        mov.id, mov.data_hora.replace("T", " "), mov.tipo_label, mov.item_nome, mov.quantidade,
+        mov.os_arkmeds, mov.solicitante, mov.setor, mov.numero_serie,
         mov.responsavel_registro, mov.observacao,
+        "Estornado" if mov.estornado else ("Saída sem OS" if mov.sem_os else "OK"),
+        mov.estornado_por, mov.motivo_estorno, mov.editado_em.replace("T", " "),
     ]
 
 

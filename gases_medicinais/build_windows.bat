@@ -21,13 +21,33 @@ if errorlevel 1 (
 )
 
 echo.
-echo [1/3] Instalando dependencias...
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+echo [1/3] Criando ambiente limpo (.venv-build) e instalando dependencias...
+REM O ambiente separado evita que pacotes extras instalados no computador
+REM (ex.: Anaconda, PyQt, Jupyter) sejam embutidos no .exe e o deixem enorme.
+if not exist .venv-build\Scripts\python.exe (
+    python -m venv .venv-build
+    if errorlevel 1 (
+        echo ERRO: nao foi possivel criar o ambiente virtual.
+        pause
+        exit /b 1
+    )
+)
+.venv-build\Scripts\python -m pip install --upgrade pip
+.venv-build\Scripts\python -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo ERRO: falha ao instalar as dependencias. Verifique a conexao com a internet.
+    pause
+    exit /b 1
+)
 
 echo.
 echo [2/3] Gerando o executavel com PyInstaller...
-python -m PyInstaller --clean --noconfirm gases_medicinais.spec
+.venv-build\Scripts\python -m PyInstaller --clean --noconfirm gases_medicinais.spec
+if errorlevel 1 (
+    echo ERRO: o PyInstaller nao conseguiu gerar o executavel.
+    pause
+    exit /b 1
+)
 
 echo.
 echo [3/3] Pronto!

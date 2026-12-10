@@ -20,6 +20,7 @@ simultâneo pesado):
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -44,7 +45,18 @@ CATEGORIAS_PADRAO = [
 
 UNIDADES_PADRAO = ["unidade", "cilindro", "peça", "kit"]
 
-TIPOS_MOVIMENTACAO = ("ENTRADA", "SAIDA")
+TIPOS_MOVIMENTACAO = ("ENTRADA", "SAIDA", "INVENTARIO")
+TIPOS_LABEL = {"ENTRADA": "Entrada", "SAIDA": "Saída", "INVENTARIO": "Inventário"}
+
+# Versão do esquema do banco (PRAGMA user_version).
+# 0/1 = versão 1.0/1.1 do programa; 2 = versão 1.2 (OS Arkmeds, inventário,
+# estorno e registro de alterações).
+SCHEMA_VERSION = 2
+
+# Campos de uma movimentação que podem ser alterados depois de registrada.
+# Data/hora e responsável pelo registro ficam travados de propósito.
+CAMPOS_EDITAVEIS = ("tipo", "item_id", "quantidade", "solicitante", "setor",
+                    "numero_serie", "os_arkmeds", "observacao")
 
 
 class BancoIndisponivelError(Exception):
@@ -78,6 +90,58 @@ class Movimentacao:
     responsavel_registro: str
     data_hora: str
     observacao: str
+    os_arkmeds: str = ""
+    estornado: bool = False
+    estornado_em: str = ""
+    estornado_por: str = ""
+    motivo_estorno: str = ""
+    editado_em: str = ""
+
+    @property
+    def tipo_label(self) -> str:
+        return TIPOS_LABEL.get(self.tipo, self.tipo)
+
+    @property
+    def sem_os(self) -> bool:
+        """Saída válida (não estornada) que ainda não tem OS Arkmeds."""
+        return self.tipo == "SAIDA" and not self.estornado and not self.os_arkmeds.strip()
+
+
+@dataclass
+class SaldoItem:
+    """Situação do estoque de um item.
+
+    contado=False significa que o item nunca teve um inventário (contagem
+    física) registrado: o sistema não sabe quantas peças existem, então não
+    há saldo (saldo=None). Depois do primeiro inventário, o saldo é a última
+    contagem + entradas - saídas registradas depois dela.
+    """
+    item_id: int
+    contado: bool
+    saldo: Optional[float]
+    data_inventario: str
+    total_entradas: float
+    total_saidas: float
+
+
+@dataclass
+class Alteracao:
+    id: int
+    movimentacao_id: int
+    data_hora: str
+    usuario: str
+    acao: str
+    campo: str
+    valor_anterior: str
+    valor_novo: str
+    motivo: str
+
+
+def normalizar_os(texto: str) -> str:
+    """'OS 1051', 'os: 1051', 'O.S. nº 1051' -> '1051'. Outros textos ficam como foram digitados."""
+    texto = (texto or "").strip()
+    m = re.fullmatch(r"(?i)o\.?\s*s\.?\s*(?:n[º°o]?\.?)?\s*[:#\-]?\s*(\d+)", texto)
+    return m.group(1) if m else texto
 
 
 def _translate_error(exc: sqlite3.OperationalError, db_path: Path) -> Exception:
@@ -149,27 +213,142 @@ CREATE TABLE IF NOT EXISTS itens (
     criado_em TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS movimentacoes (
+"""
+
+SQL_TABELA_MOVIMENTACOES = """
+CREATE TABLE IF NOT EXISTS {nome} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    tipo TEXT NOT NULL CHECK (tipo IN ('ENTRADA', 'SAIDA')),
+    tipo TEXT NOT NULL CHECK (tipo IN ('ENTRADA', 'SAIDA', 'INVENTARIO')),
     item_id INTEGER NOT NULL REFERENCES itens(id),
-    quantidade REAL NOT NULL CHECK (quantidade > 0),
+    quantidade REAL NOT NULL CHECK (quantidade >= 0),
     solicitante TEXT NOT NULL,
     setor TEXT NOT NULL DEFAULT '',
     numero_serie TEXT NOT NULL DEFAULT '',
     responsavel_registro TEXT NOT NULL,
     data_hora TEXT NOT NULL,
-    observacao TEXT NOT NULL DEFAULT ''
+    observacao TEXT NOT NULL DEFAULT '',
+    os_arkmeds TEXT NOT NULL DEFAULT '',
+    estornado INTEGER NOT NULL DEFAULT 0,
+    estornado_em TEXT NOT NULL DEFAULT '',
+    estornado_por TEXT NOT NULL DEFAULT '',
+    motivo_estorno TEXT NOT NULL DEFAULT '',
+    editado_em TEXT NOT NULL DEFAULT '',
+    CHECK (tipo = 'INVENTARIO' OR quantidade > 0)
+);
+"""
+
+SQL_POS_MIGRACAO = """
+CREATE TABLE IF NOT EXISTS movimentacoes_alteracoes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    movimentacao_id INTEGER NOT NULL,
+    data_hora TEXT NOT NULL,
+    usuario TEXT NOT NULL,
+    acao TEXT NOT NULL,
+    campo TEXT NOT NULL DEFAULT '',
+    valor_anterior TEXT NOT NULL DEFAULT '',
+    valor_novo TEXT NOT NULL DEFAULT '',
+    motivo TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_mov_item ON movimentacoes(item_id);
 CREATE INDEX IF NOT EXISTS idx_mov_data ON movimentacoes(data_hora);
+CREATE INDEX IF NOT EXISTS idx_alt_mov ON movimentacoes_alteracoes(movimentacao_id);
 """
+
+COLUNAS_ANTIGAS = ("id, tipo, item_id, quantidade, solicitante, setor, numero_serie, "
+                   "responsavel_registro, data_hora, observacao")
+
+
+def _precisa_migrar(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'movimentacoes'"
+    ).fetchone()
+    return row is not None and "INVENTARIO" not in row[0]
+
+
+def _fazer_backup(conn: sqlite3.Connection, db_path: Path) -> Path:
+    """Cópia de segurança do banco antes da migração, na mesma pasta."""
+    carimbo = datetime.now().strftime("%Y%m%d-%H%M%S")
+    destino = db_path.with_name(f"{db_path.stem}.backup-antes-v1.2-{carimbo}{db_path.suffix}")
+    copia = sqlite3.connect(str(destino))
+    try:
+        conn.backup(copia)
+    finally:
+        copia.close()
+    return destino
+
+
+def _migrar_para_v2(conn: sqlite3.Connection, db_path: Path) -> None:
+    """Converte um banco da versão 1.0/1.1 para a 1.2, sem perder dados.
+
+    A tabela de movimentações é recriada (o SQLite não permite alterar a
+    regra CHECK de uma tabela existente) e os dados são copiados com os
+    mesmos números (id). Antes disso, uma cópia de segurança é gravada.
+    Também move para o campo novo as OS que estavam anotadas no campo
+    Nº Série/Patrimônio (ex.: "OS 1051"), registrando isso no histórico de
+    alterações.
+    """
+    _fazer_backup(conn, db_path)
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if not _precisa_migrar(conn):  # outro computador migrou nesse meio-tempo
+            conn.execute("ROLLBACK")
+            return
+        conn.execute(SQL_TABELA_MOVIMENTACOES.format(nome="movimentacoes_v2"))
+        conn.execute(
+            f"INSERT INTO movimentacoes_v2 ({COLUNAS_ANTIGAS}) "
+            f"SELECT {COLUNAS_ANTIGAS} FROM movimentacoes"
+        )
+        conn.execute("DROP TABLE movimentacoes")
+        conn.execute("ALTER TABLE movimentacoes_v2 RENAME TO movimentacoes")
+        for stmt in SQL_POS_MIGRACAO.split(";"):
+            if stmt.strip():
+                conn.execute(stmt)
+
+        agora = datetime.now().isoformat(timespec="seconds")
+        rows = conn.execute(
+            "SELECT id, numero_serie FROM movimentacoes "
+            "WHERE tipo = 'SAIDA' AND os_arkmeds = '' AND numero_serie != ''"
+        ).fetchall()
+        for row in rows:
+            os_num = normalizar_os(row[1])
+            # só move quando o texto é claramente uma OS ("OS 1051"); um número
+            # solto pode ser um nº de série de verdade e fica onde está.
+            if os_num.isdigit() and os_num != row[1].strip():
+                conn.execute("UPDATE movimentacoes SET os_arkmeds = ?, numero_serie = '' WHERE id = ?",
+                             (os_num, row[0]))
+                conn.execute(
+                    "INSERT INTO movimentacoes_alteracoes "
+                    "(movimentacao_id, data_hora, usuario, acao, campo, valor_anterior, valor_novo, motivo) "
+                    "VALUES (?, ?, 'Sistema', 'MIGRACAO', 'os_arkmeds', ?, ?, ?)",
+                    (row[0], agora, f"Nº Série: {row[1]}", os_num,
+                     "OS movida do campo Nº Série/Patrimônio para o campo OS Arkmeds na atualização para a versão 1.2"),
+                )
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
 
 
 def init_db(db_path: Path) -> None:
+    db_path = Path(db_path)
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA)
+        conn.executescript(SQL_TABELA_MOVIMENTACOES.format(nome="movimentacoes"))
+        if _precisa_migrar(conn):
+            conn.commit()
+            conn.isolation_level = None  # transação controlada manualmente
+            try:
+                _migrar_para_v2(conn, db_path)
+            finally:
+                conn.isolation_level = ""
+        conn.executescript(SQL_POS_MIGRACAO)
+        if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 # ---------------------------------------------------------------------------
@@ -221,53 +400,270 @@ def set_item_ativo(db_path: Path, item_id: int, ativo: bool) -> None:
 # Movimentações
 # ---------------------------------------------------------------------------
 
-def add_movimentacao(db_path: Path, tipo: str, item_id: int, quantidade: float,
-                      solicitante: str, setor: str, numero_serie: str,
-                      responsavel_registro: str, observacao: str) -> int:
+_SELECT_MOV = """
+    SELECT m.id, m.tipo, m.item_id, i.nome AS item_nome, m.quantidade,
+           m.solicitante, m.setor, m.numero_serie, m.responsavel_registro,
+           m.data_hora, m.observacao, m.os_arkmeds, m.estornado, m.estornado_em,
+           m.estornado_por, m.motivo_estorno, m.editado_em
+    FROM movimentacoes m
+    JOIN itens i ON i.id = m.item_id
+"""
+
+
+def _row_to_mov(row) -> Movimentacao:
+    return Movimentacao(
+        row["id"], row["tipo"], row["item_id"], row["item_nome"], row["quantidade"],
+        row["solicitante"], row["setor"], row["numero_serie"], row["responsavel_registro"],
+        row["data_hora"], row["observacao"], row["os_arkmeds"], bool(row["estornado"]),
+        row["estornado_em"], row["estornado_por"], row["motivo_estorno"], row["editado_em"],
+    )
+
+
+def _validar_movimentacao(tipo: str, quantidade: float, os_arkmeds: str) -> None:
     if tipo not in TIPOS_MOVIMENTACAO:
         raise ValueError(f"Tipo de movimentação inválido: {tipo}")
+    if tipo == "INVENTARIO":
+        if quantidade < 0:
+            raise ValueError("A quantidade contada não pode ser negativa.")
+    elif quantidade <= 0:
+        raise ValueError("A quantidade deve ser maior que zero.")
+    if tipo == "SAIDA" and not os_arkmeds.strip():
+        raise ValueError("Informe a OS Arkmeds: ela é obrigatória em toda saída.")
+
+
+def add_movimentacao(db_path: Path, tipo: str, item_id: int, quantidade: float,
+                      solicitante: str, setor: str, numero_serie: str,
+                      responsavel_registro: str, observacao: str,
+                      os_arkmeds: str = "") -> int:
+    os_arkmeds = normalizar_os(os_arkmeds) if tipo == "SAIDA" else ""
+    _validar_movimentacao(tipo, quantidade, os_arkmeds)
     with get_connection(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO movimentacoes "
             "(tipo, item_id, quantidade, solicitante, setor, numero_serie, "
-            " responsavel_registro, data_hora, observacao) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " responsavel_registro, data_hora, observacao, os_arkmeds) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (tipo, item_id, quantidade, solicitante.strip(), setor.strip(),
              numero_serie.strip(), responsavel_registro.strip(),
-             datetime.now().isoformat(timespec="seconds"), observacao.strip()),
+             datetime.now().isoformat(timespec="seconds"), observacao.strip(),
+             os_arkmeds),
         )
         return cur.lastrowid
 
 
-def estoque_atual(db_path: Path) -> dict[int, float]:
-    """Retorna {item_id: saldo_atual} calculado a partir do histórico."""
-    query = """
-        SELECT i.id AS item_id,
-               COALESCE(SUM(CASE WHEN m.tipo = 'ENTRADA' THEN m.quantidade
-                                  WHEN m.tipo = 'SAIDA' THEN -m.quantidade
-                                  ELSE 0 END), 0) AS saldo
-        FROM itens i
-        LEFT JOIN movimentacoes m ON m.item_id = i.id
-        GROUP BY i.id
-    """
+def get_movimentacao(db_path: Path, mov_id: int) -> Optional[Movimentacao]:
     with get_connection(db_path) as conn:
-        rows = conn.execute(query).fetchall()
-    return {row["item_id"]: row["saldo"] for row in rows}
+        row = conn.execute(_SELECT_MOV + " WHERE m.id = ?", (mov_id,)).fetchone()
+    return _row_to_mov(row) if row else None
 
+
+# ---------------------------------------------------------------------------
+# Cálculo do estoque
+# ---------------------------------------------------------------------------
+
+def _calcular_saldos(movs: Iterable[tuple]) -> dict[int, SaldoItem]:
+    """movs: tuplas (id, tipo, item_id, quantidade, data_hora) de movimentações
+    NÃO estornadas. Regra: antes do primeiro inventário o item é "não contado"
+    (sem saldo). A partir do último inventário, saldo = contagem + entradas -
+    saídas registradas depois dele."""
+    por_item: dict[int, list[tuple]] = {}
+    for mov in movs:
+        por_item.setdefault(mov[2], []).append(mov)
+    resultado: dict[int, SaldoItem] = {}
+    for item_id, lista in por_item.items():
+        lista.sort(key=lambda m: (m[4], m[0]))
+        entradas = sum(m[3] for m in lista if m[1] == "ENTRADA")
+        saidas = sum(m[3] for m in lista if m[1] == "SAIDA")
+        indice_inv = None
+        for i, m in enumerate(lista):
+            if m[1] == "INVENTARIO":
+                indice_inv = i
+        if indice_inv is None:
+            resultado[item_id] = SaldoItem(item_id, False, None, "", entradas, saidas)
+            continue
+        inv = lista[indice_inv]
+        saldo = inv[3]
+        for m in lista[indice_inv + 1:]:
+            if m[1] == "ENTRADA":
+                saldo += m[3]
+            elif m[1] == "SAIDA":
+                saldo -= m[3]
+        resultado[item_id] = SaldoItem(item_id, True, saldo, inv[4], entradas, saidas)
+    return resultado
+
+
+def _movs_para_calculo(conn, item_ids: Optional[Iterable[int]] = None) -> list[tuple]:
+    query = ("SELECT id, tipo, item_id, quantidade, data_hora FROM movimentacoes "
+             "WHERE estornado = 0")
+    params: list = []
+    if item_ids is not None:
+        ids = list(item_ids)
+        query += f" AND item_id IN ({','.join('?' * len(ids))})"
+        params += ids
+    return [tuple(r) for r in conn.execute(query, params).fetchall()]
+
+
+def situacao_estoque(db_path: Path) -> dict[int, SaldoItem]:
+    """{item_id: SaldoItem} para todos os itens cadastrados."""
+    with get_connection(db_path) as conn:
+        ids = [r[0] for r in conn.execute("SELECT id FROM itens").fetchall()]
+        saldos = _calcular_saldos(_movs_para_calculo(conn))
+    for item_id in ids:
+        saldos.setdefault(item_id, SaldoItem(item_id, False, None, "", 0, 0))
+    return saldos
+
+
+def estoque_atual(db_path: Path) -> dict[int, Optional[float]]:
+    """{item_id: saldo}. Saldo None = item ainda não contado (sem inventário)."""
+    return {item_id: s.saldo for item_id, s in situacao_estoque(db_path).items()}
+
+
+def saldo_item(db_path: Path, item_id: int) -> SaldoItem:
+    with get_connection(db_path) as conn:
+        saldos = _calcular_saldos(_movs_para_calculo(conn, [item_id]))
+    return saldos.get(item_id, SaldoItem(item_id, False, None, "", 0, 0))
+
+
+def simular_saldos(db_path: Path, mov_id: Optional[int], novo: Optional[dict]) -> dict[int, SaldoItem]:
+    """Calcula como ficaria o estoque se a movimentação `mov_id` fosse
+    substituída por `novo` (dict com tipo, item_id, quantidade) ou removida
+    (novo=None, ex.: estorno). Com mov_id=None, `novo` é uma movimentação
+    nova, registrada agora. Retorna só os itens afetados."""
+    with get_connection(db_path) as conn:
+        original = None
+        if mov_id is not None:
+            original = conn.execute(
+                "SELECT id, tipo, item_id, quantidade, data_hora FROM movimentacoes WHERE id = ?",
+                (mov_id,)).fetchone()
+        afetados = set()
+        if original:
+            afetados.add(original["item_id"])
+        if novo:
+            afetados.add(novo["item_id"])
+        movs = [m for m in _movs_para_calculo(conn, afetados) if m[0] != mov_id]
+    if novo:
+        if original:
+            movs.append((original["id"], novo["tipo"], novo["item_id"], novo["quantidade"], original["data_hora"]))
+        else:
+            movs.append((10**12, novo["tipo"], novo["item_id"], novo["quantidade"],
+                         datetime.now().isoformat(timespec="seconds")))
+    saldos = _calcular_saldos(movs)
+    return {i: saldos.get(i, SaldoItem(i, False, None, "", 0, 0)) for i in afetados}
+
+
+# ---------------------------------------------------------------------------
+# Edição, estorno e registro de alterações
+# ---------------------------------------------------------------------------
+
+def _fmt_valor(campo: str, valor, nomes_itens: dict[int, str]) -> str:
+    if campo == "item_id":
+        return nomes_itens.get(valor, str(valor))
+    if campo == "tipo":
+        return TIPOS_LABEL.get(valor, str(valor))
+    if campo == "quantidade":
+        valor = float(valor)
+        return str(int(valor)) if valor.is_integer() else str(valor)
+    return "" if valor is None else str(valor)
+
+
+def editar_movimentacao(db_path: Path, mov_id: int, usuario: str, motivo: str,
+                        novos_valores: dict) -> list[str]:
+    """Altera uma movimentação já registrada e grava cada mudança no
+    registro de alterações. Retorna a lista de campos alterados."""
+    usuario = usuario.strip()
+    if not usuario:
+        raise ValueError("Informe quem está fazendo a alteração.")
+    desconhecidos = set(novos_valores) - set(CAMPOS_EDITAVEIS)
+    if desconhecidos:
+        raise ValueError(f"Campos não editáveis: {', '.join(sorted(desconhecidos))}")
+
+    atual = get_movimentacao(db_path, mov_id)
+    if atual is None:
+        raise ValueError("Lançamento não encontrado (pode ter sido removido).")
+    if atual.estornado:
+        raise ValueError("Este lançamento foi estornado e não pode mais ser alterado.")
+
+    valores = {campo: getattr(atual, campo) for campo in CAMPOS_EDITAVEIS}
+    for campo, valor in novos_valores.items():
+        valores[campo] = valor.strip() if isinstance(valor, str) else valor
+    if (atual.tipo == "INVENTARIO") != (valores["tipo"] == "INVENTARIO"):
+        raise ValueError("Um inventário não pode virar entrada/saída (nem o contrário). "
+                         "Estorne o lançamento e registre de novo.")
+    valores["os_arkmeds"] = normalizar_os(valores["os_arkmeds"]) if valores["tipo"] == "SAIDA" else ""
+    valores["quantidade"] = float(valores["quantidade"])
+    _validar_movimentacao(valores["tipo"], valores["quantidade"], valores["os_arkmeds"])
+
+    mudancas = [c for c in CAMPOS_EDITAVEIS if valores[c] != getattr(atual, c)]
+    if not mudancas:
+        return []
+
+    nomes_itens = {i.id: i.nome for i in list_itens(db_path)}
+    agora = datetime.now().isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        conn.execute(
+            "UPDATE movimentacoes SET " + ", ".join(f"{c} = ?" for c in mudancas) +
+            ", editado_em = ? WHERE id = ? AND estornado = 0",
+            [valores[c] for c in mudancas] + [agora, mov_id],
+        )
+        for campo in mudancas:
+            conn.execute(
+                "INSERT INTO movimentacoes_alteracoes "
+                "(movimentacao_id, data_hora, usuario, acao, campo, valor_anterior, valor_novo, motivo) "
+                "VALUES (?, ?, ?, 'EDICAO', ?, ?, ?, ?)",
+                (mov_id, agora, usuario, campo,
+                 _fmt_valor(campo, getattr(atual, campo), nomes_itens),
+                 _fmt_valor(campo, valores[campo], nomes_itens), motivo.strip()),
+            )
+    return mudancas
+
+
+def estornar_movimentacao(db_path: Path, mov_id: int, usuario: str, motivo: str) -> None:
+    """Cancela um lançamento sem apagá-lo: ele continua no histórico, marcado
+    como estornado, e deixa de contar no estoque e nos indicadores."""
+    usuario, motivo = usuario.strip(), motivo.strip()
+    if not usuario:
+        raise ValueError("Informe quem está fazendo o estorno.")
+    if not motivo:
+        raise ValueError("Informe o motivo do estorno.")
+    agora = datetime.now().isoformat(timespec="seconds")
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE movimentacoes SET estornado = 1, estornado_em = ?, estornado_por = ?, "
+            "motivo_estorno = ? WHERE id = ? AND estornado = 0",
+            (agora, usuario, motivo, mov_id),
+        )
+        if cur.rowcount == 0:
+            raise ValueError("Lançamento não encontrado ou já estornado.")
+        conn.execute(
+            "INSERT INTO movimentacoes_alteracoes "
+            "(movimentacao_id, data_hora, usuario, acao, campo, valor_anterior, valor_novo, motivo) "
+            "VALUES (?, ?, ?, 'ESTORNO', '', '', '', ?)",
+            (mov_id, agora, usuario, motivo),
+        )
+
+
+def list_alteracoes(db_path: Path, mov_id: int) -> list[Alteracao]:
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, movimentacao_id, data_hora, usuario, acao, campo, valor_anterior, "
+            "valor_novo, motivo FROM movimentacoes_alteracoes WHERE movimentacao_id = ? "
+            "ORDER BY data_hora, id", (mov_id,)).fetchall()
+    return [Alteracao(*tuple(r)) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Consulta do histórico
+# ---------------------------------------------------------------------------
 
 def list_movimentacoes(db_path: Path, item_id: Optional[int] = None,
                         tipo: Optional[str] = None,
                         data_inicio: Optional[str] = None,
                         data_fim: Optional[str] = None,
-                        solicitante: Optional[str] = None) -> list[Movimentacao]:
-    query = """
-        SELECT m.id, m.tipo, m.item_id, i.nome AS item_nome, m.quantidade,
-               m.solicitante, m.setor, m.numero_serie, m.responsavel_registro,
-               m.data_hora, m.observacao
-        FROM movimentacoes m
-        JOIN itens i ON i.id = m.item_id
-        WHERE 1 = 1
-    """
+                        solicitante: Optional[str] = None,
+                        os_arkmeds: Optional[str] = None,
+                        somente_sem_os: bool = False,
+                        incluir_estornados: bool = True) -> list[Movimentacao]:
+    query = _SELECT_MOV + " WHERE 1 = 1"
     params: list = []
     if item_id:
         query += " AND m.item_id = ?"
@@ -284,17 +680,25 @@ def list_movimentacoes(db_path: Path, item_id: Optional[int] = None,
     if solicitante:
         query += " AND m.solicitante LIKE ?"
         params.append(f"%{solicitante}%")
+    if os_arkmeds:
+        query += " AND m.os_arkmeds LIKE ?"
+        params.append(f"%{normalizar_os(os_arkmeds)}%")
+    if somente_sem_os:
+        query += " AND m.tipo = 'SAIDA' AND m.estornado = 0 AND TRIM(m.os_arkmeds) = ''"
+    if not incluir_estornados:
+        query += " AND m.estornado = 0"
     query += " ORDER BY m.data_hora DESC, m.id DESC"
 
     with get_connection(db_path) as conn:
         rows = conn.execute(query, params).fetchall()
-    return [
-        Movimentacao(row["id"], row["tipo"], row["item_id"], row["item_nome"],
-                     row["quantidade"], row["solicitante"], row["setor"],
-                     row["numero_serie"], row["responsavel_registro"],
-                     row["data_hora"], row["observacao"])
-        for row in rows
-    ]
+    return [_row_to_mov(row) for row in rows]
+
+
+def contar_saidas_sem_os(db_path: Path) -> int:
+    with get_connection(db_path) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM movimentacoes "
+            "WHERE tipo = 'SAIDA' AND estornado = 0 AND TRIM(os_arkmeds) = ''").fetchone()[0]
 
 
 def list_distinct_values(db_path: Path, coluna: str) -> list[str]:
@@ -347,9 +751,17 @@ def _filtro_periodo_sql(dias: Optional[int]) -> tuple[str, list]:
 
 
 def contar_itens_abaixo_minimo(db_path: Path) -> int:
-    saldos = estoque_atual(db_path)
+    """Só considera itens já contados (com inventário): de um item não contado
+    o sistema não sabe o saldo, então não dá para comparar com o mínimo."""
+    saldos = situacao_estoque(db_path)
     itens = list_itens(db_path, somente_ativos=True)
-    return sum(1 for item in itens if saldos.get(item.id, 0) < item.estoque_minimo)
+    return sum(1 for item in itens
+               if saldos[item.id].contado and saldos[item.id].saldo < item.estoque_minimo)
+
+
+def contar_itens_nao_contados(db_path: Path) -> int:
+    saldos = situacao_estoque(db_path)
+    return sum(1 for item in list_itens(db_path, somente_ativos=True) if not saldos[item.id].contado)
 
 
 def totais_por_tipo(db_path: Path, dias: Optional[int] = None) -> dict[str, float]:
@@ -358,7 +770,7 @@ def totais_por_tipo(db_path: Path, dias: Optional[int] = None) -> dict[str, floa
     query = f"""
         SELECT m.tipo, COALESCE(SUM(m.quantidade), 0) AS total
         FROM movimentacoes m
-        WHERE 1 = 1 {condicao}
+        WHERE m.estornado = 0 AND m.tipo IN ('ENTRADA', 'SAIDA') {condicao}
         GROUP BY m.tipo
     """
     with get_connection(db_path) as conn:
@@ -376,7 +788,7 @@ def top_itens_saida(db_path: Path, dias: Optional[int] = None, limite: int = 5) 
         SELECT i.nome AS item_nome, COALESCE(SUM(m.quantidade), 0) AS total
         FROM movimentacoes m
         JOIN itens i ON i.id = m.item_id
-        WHERE m.tipo = 'SAIDA' {condicao}
+        WHERE m.tipo = 'SAIDA' AND m.estornado = 0 {condicao}
         GROUP BY m.item_id
         ORDER BY total DESC
         LIMIT ?
@@ -393,7 +805,7 @@ def consumo_por_setor(db_path: Path, dias: Optional[int] = None, limite: int = 8
         SELECT COALESCE(NULLIF(m.setor, ''), '(não informado)') AS setor,
                COALESCE(SUM(m.quantidade), 0) AS total
         FROM movimentacoes m
-        WHERE m.tipo = 'SAIDA' {condicao}
+        WHERE m.tipo = 'SAIDA' AND m.estornado = 0 {condicao}
         GROUP BY setor
         ORDER BY total DESC
         LIMIT ?

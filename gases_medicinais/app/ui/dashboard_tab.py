@@ -54,6 +54,8 @@ class DashboardTab(ttk.Frame):
         dias = PERIODOS[self.var_periodo.get()]
         try:
             qtd_abaixo_minimo = db.contar_itens_abaixo_minimo(self.ctx.db_path)
+            qtd_nao_contados = db.contar_itens_nao_contados(self.ctx.db_path)
+            qtd_sem_os = db.contar_saidas_sem_os(self.ctx.db_path)
             totais = db.totais_por_tipo(self.ctx.db_path, dias)
             top_itens = db.top_itens_saida(self.ctx.db_path, dias, limite=5)
             consumo_setores = db.consumo_por_setor(self.ctx.db_path, dias, limite=6)
@@ -61,13 +63,17 @@ class DashboardTab(ttk.Frame):
             messagebox.showerror("Erro ao carregar indicadores", str(exc))
             return
 
+        partes = []
         if qtd_abaixo_minimo > 0:
-            texto_kpi = f"⚠ {qtd_abaixo_minimo} item(ns) abaixo do estoque mínimo"
-            cor_kpi = "#c0392b"
+            partes.append(f"⚠ {qtd_abaixo_minimo} item(ns) abaixo do estoque mínimo")
         else:
-            texto_kpi = "Nenhum item abaixo do estoque mínimo"
-            cor_kpi = "#1e7e34"
-        self.label_kpi.config(text=texto_kpi, foreground=cor_kpi)
+            partes.append("Nenhum item contado abaixo do estoque mínimo")
+        if qtd_sem_os > 0:
+            partes.append(f"{qtd_sem_os} saída(s) sem OS Arkmeds")
+        if qtd_nao_contados > 0:
+            partes.append(f"{qtd_nao_contados} item(ns) ainda não contado(s)")
+        cor_kpi = "#c0392b" if (qtd_abaixo_minimo or qtd_sem_os) else "#1e7e34"
+        self.label_kpi.config(text="   ·   ".join(partes), foreground=cor_kpi)
 
         self._plotar_entradas_saidas(totais)
         self._plotar_top_itens(top_itens)

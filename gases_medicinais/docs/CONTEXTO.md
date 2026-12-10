@@ -2,7 +2,7 @@
 
 Arquivo vivo: registra decisões, estado atual e pendências do projeto
 "Controle de Gases Medicinais". Atualizado a cada etapa da conversa.
-Última atualização: 2026-12-10 (análise do .exe em uso).
+Última atualização: 2026-12-10 (v1.2 implementada e .exe entregue).
 
 ## O que é o programa
 
@@ -24,7 +24,8 @@ Arquivo vivo: registra decisões, estado atual e pendências do projeto
 | Versão | Conteúdo | Situação |
 |---|---|---|
 | 1.0 (original) | Cadastro de itens, movimentação, estoque atual, histórico com filtros e exportação CSV/Excel, configuração do banco | Commit `1d49ca8` (enviada pelo usuário) |
-| 1.1 | + Dashboard (matplotlib: entradas x saídas, top itens, consumo por setor, KPI abaixo do mínimo) + categorias/unidades personalizadas memorizadas | **É a versão em uso.** Código restaurado no GitHub em 2026-12-10 |
+| 1.1 | + Dashboard (matplotlib: entradas x saídas, top itens, consumo por setor, KPI abaixo do mínimo) + categorias/unidades personalizadas memorizadas | Versão em uso até 2026-12-10. Código restaurado no GitHub |
+| 1.2 | + OS Arkmeds obrigatória, Inventário / "Não contado", edição com registro de alterações, estorno, migração automática com backup, build em venv limpo | **Implementada e .exe entregue em 2026-12-10** (42 MB). Usuário ainda precisa instalar em todos os PCs |
 
 Como a v1.1 foi confirmada (2026-12-10): o usuário enviou o .exe em uso.
 O código Python foi extraído do .exe sem executá-lo. A v1.1 foi reconstruída
@@ -45,7 +46,7 @@ limpo (venv só com requirements.txt) o .exe deve cair para ~50 MB.
   Nitrogênio (-2), Válvula Reguladora de Nitrogênio para rede (-1).
 - A OS é hoje anotada no campo Nº Série/Patrimônio (ex.: mov. 12 = "OS 1051").
 
-## Pedido atual (melhorias v1.2) — em discussão, NÃO implementar ainda
+## Melhorias v1.2 — IMPLEMENTADAS (2026-12-10)
 
 1. **Estoque negativo**
    - O usuário às vezes não sabe quantas peças existem; precisa registrar
@@ -72,11 +73,8 @@ limpo (venv só com requirements.txt) o .exe deve cair para ~50 MB.
 
 ## Perguntas aguardando resposta do usuário
 
-- [ ] Registro de alterações e estorno: sim/não?
-- [ ] Aprovar a proposta "Não contado / Inventário" para o estoque negativo.
-- [ ] Saídas antigas sem OS: aceitar como estão e destacar "sem OS" no histórico
-      para completar depois? (a obrigatoriedade vale para saídas novas e edições)
-- [ ] Gerar o próximo .exe em ambiente limpo (venv) para reduzir de 120 MB?
+(nenhuma — em 2026-12-10 o usuário aceitou integralmente todas as sugestões
+e pediu o .exe pronto)
 
 ## Respostas e decisões do usuário
 
@@ -85,9 +83,54 @@ limpo (venv só com requirements.txt) o .exe deve cair para ~50 MB.
 - **OS Arkmeds é OBRIGATÓRIA em toda saída** (2026-12-10). Consequência:
   saídas antigas sem OS precisarão ser completadas pela edição de lançamento
   (o banco atual tem 10 saídas sem OS).
+- **Aceitas integralmente (2026-12-10):** proposta "Não contado / Inventário";
+  edição de lançamento com registro de alterações; estorno em vez de apagar;
+  saídas antigas sem OS ficam destacadas para completar depois; build do .exe
+  em ambiente limpo para reduzir tamanho. Usuário quer receber o .exe pronto.
 - Versão em uso confirmada: v1.1 com Dashboard (2026-12-10).
 - Estoque: há itens cuja quantidade é desconhecida; saídas devem continuar
   sendo registráveis sem saber o total (2026-12-10).
+
+## Como a v1.2 ficou (decisões de implementação)
+
+- Banco: tabela `movimentacoes` recriada (o SQLite não altera um CHECK), com
+  tipo `INVENTARIO`, quantidade >= 0 só para inventário, colunas
+  `os_arkmeds`, `estornado`, `estornado_em`, `estornado_por`,
+  `motivo_estorno` e `editado_em`. Tabela nova `movimentacoes_alteracoes`
+  (ações EDICAO, ESTORNO, MIGRACAO). `PRAGMA user_version = 2`.
+- Migração em `db.init_db`: backup via API de backup do SQLite →
+  `<nome>.backup-antes-v1.2-AAAAMMDD-HHMMSS.db`, depois BEGIN IMMEDIATE,
+  cópia com os mesmos ids. "OS 1051" no nº de série vira os_arkmeds="1051".
+- OS é guardada normalizada: "OS 1051" → "1051" (`db.normalizar_os`).
+- Saldo: `db._calcular_saldos`. Sem inventário = não contado (saldo None).
+  Com inventário = última contagem + entradas − saídas posteriores
+  (ordem por data_hora, id). Estornados nunca contam.
+- Edição: data/hora e responsável travados; "Alterado por" obrigatório,
+  motivo opcional; inventário não vira entrada/saída. Saldo negativo de
+  item contado → aviso com confirmação (`db.simular_saldos`).
+- Saída maior que saldo de item contado → aviso com confirmação; item não
+  contado → sem aviso.
+- Tela: Estoque com botão/duplo clique "Registrar inventário" →
+  `ctx.abrir_inventario` → aba Nova Movimentação preenchida.
+- Testes: 17 em `tests/test_app_flow.py` (9 novos da v1.2), todos passando.
+- Teste no banco real do usuário (cópia): migração ok, integridade ok,
+  14 lançamentos preservados, 10 saídas sem OS, 33 itens não contados.
+
+## Como o .exe da v1.2 foi gerado (sem Windows)
+
+Gerado no Linux da sessão com Wine 9.0 + Python 3.14.11 oficial (pacote
+NuGet `python`), com wheels win_amd64 do PyPI. python.org e WineHQ estão
+bloqueados pelo proxy da sessão. Detalhes que deram trabalho:
+- Wine trava com o ambiente desta máquina → rodar com `env -i`.
+- O pacote NuGet não traz o Tkinter → `_tkinter.pyd`, `tcl86t.dll`,
+  `tk86t.dll`, `zlib1.dll`, os dados do Tcl/Tk e o pacote `tkinter` foram
+  extraídos do .exe v1.1 do próprio usuário (também 3.14).
+- O NumPy chama `crealf`, que o ucrtbase do Wine 9.0 não implementa → DLL
+  "ucrtbase" intermediária (mingw) que repassa tudo ao ucrtbase do Wine e
+  implementa as funções complexas. Só no ambiente de build, NÃO vai no .exe.
+- Wine: saída de console precisa ir por pipe (`| cat > log`), não `> log`.
+- Testado rodando o .exe no Wine + Xvfb com cópia do banco real. Caixas de
+  diálogo às vezes aparecem pretas só no Wine sem gerenciador de janelas.
 
 ## Notas técnicas para quem for implementar
 
