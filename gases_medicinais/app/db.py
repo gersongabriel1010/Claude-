@@ -24,7 +24,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -41,6 +41,8 @@ CATEGORIAS_PADRAO = [
     "Umidificador",
     "Outro",
 ]
+
+UNIDADES_PADRAO = ["unidade", "cilindro", "peça", "kit"]
 
 TIPOS_MOVIMENTACAO = ("ENTRADA", "SAIDA")
 
@@ -303,3 +305,99 @@ def list_distinct_values(db_path: Path, coluna: str) -> list[str]:
             f"WHERE {coluna} != '' ORDER BY {coluna} COLLATE NOCASE"
         ).fetchall()
     return [row[0] for row in rows]
+
+
+def _merge_com_usados(db_path: Path, coluna: str, presets: list[str]) -> list[str]:
+    assert coluna in ("categoria", "unidade_medida")
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT {coluna} FROM itens "
+            f"WHERE {coluna} != '' ORDER BY {coluna} COLLATE NOCASE"
+        ).fetchall()
+    usados = [row[0] for row in rows]
+    vistos = set()
+    resultado = []
+    for valor in presets + usados:
+        chave = valor.strip().lower()
+        if chave not in vistos:
+            vistos.add(chave)
+            resultado.append(valor)
+    return resultado
+
+
+def list_categorias_sugeridas(db_path: Path) -> list[str]:
+    """Categorias pré-definidas + categorias novas que o usuário já cadastrou."""
+    return _merge_com_usados(db_path, "categoria", CATEGORIAS_PADRAO)
+
+
+def list_unidades_sugeridas(db_path: Path) -> list[str]:
+    """Unidades pré-definidas + unidades novas que o usuário já cadastrou."""
+    return _merge_com_usados(db_path, "unidade_medida", UNIDADES_PADRAO)
+
+
+# ---------------------------------------------------------------------------
+# Indicadores (Dashboard)
+# ---------------------------------------------------------------------------
+
+def _filtro_periodo_sql(dias: Optional[int]) -> tuple[str, list]:
+    if not dias:
+        return "", []
+    limite = (datetime.now() - timedelta(days=dias)).isoformat(timespec="seconds")
+    return " AND m.data_hora >= ?", [limite]
+
+
+def contar_itens_abaixo_minimo(db_path: Path) -> int:
+    saldos = estoque_atual(db_path)
+    itens = list_itens(db_path, somente_ativos=True)
+    return sum(1 for item in itens if saldos.get(item.id, 0) < item.estoque_minimo)
+
+
+def totais_por_tipo(db_path: Path, dias: Optional[int] = None) -> dict[str, float]:
+    """Soma de quantidade por tipo (ENTRADA/SAIDA) no período informado (ou todo o histórico, se None)."""
+    condicao, params = _filtro_periodo_sql(dias)
+    query = f"""
+        SELECT m.tipo, COALESCE(SUM(m.quantidade), 0) AS total
+        FROM movimentacoes m
+        WHERE 1 = 1 {condicao}
+        GROUP BY m.tipo
+    """
+    with get_connection(db_path) as conn:
+        rows = conn.execute(query, params).fetchall()
+    totais = {"ENTRADA": 0.0, "SAIDA": 0.0}
+    for row in rows:
+        totais[row["tipo"]] = row["total"]
+    return totais
+
+
+def top_itens_saida(db_path: Path, dias: Optional[int] = None, limite: int = 5) -> list[tuple[str, float]]:
+    """Itens com maior quantidade de saída no período, do maior para o menor."""
+    condicao, params = _filtro_periodo_sql(dias)
+    query = f"""
+        SELECT i.nome AS item_nome, COALESCE(SUM(m.quantidade), 0) AS total
+        FROM movimentacoes m
+        JOIN itens i ON i.id = m.item_id
+        WHERE m.tipo = 'SAIDA' {condicao}
+        GROUP BY m.item_id
+        ORDER BY total DESC
+        LIMIT ?
+    """
+    with get_connection(db_path) as conn:
+        rows = conn.execute(query, params + [limite]).fetchall()
+    return [(row["item_nome"], row["total"]) for row in rows]
+
+
+def consumo_por_setor(db_path: Path, dias: Optional[int] = None, limite: int = 8) -> list[tuple[str, float]]:
+    """Total de saída agrupado por setor de destino, do maior para o menor."""
+    condicao, params = _filtro_periodo_sql(dias)
+    query = f"""
+        SELECT COALESCE(NULLIF(m.setor, ''), '(não informado)') AS setor,
+               COALESCE(SUM(m.quantidade), 0) AS total
+        FROM movimentacoes m
+        WHERE m.tipo = 'SAIDA' {condicao}
+        GROUP BY setor
+        ORDER BY total DESC
+        LIMIT ?
+    """
+    with get_connection(db_path) as conn:
+        rows = conn.execute(query, params + [limite]).fetchall()
+    return [(row["setor"], row["total"]) for row in rows]

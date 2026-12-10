@@ -11,6 +11,7 @@ uso completo em [`docs/MANUAL.md`](docs/MANUAL.md).
 - **SQLite** (`sqlite3`, embutido no Python) como banco de dados em
   arquivo único, configurável para pasta local ou de rede.
 - **openpyxl** para exportação em Excel.
+- **matplotlib** para os gráficos do Dashboard.
 - **PyInstaller** para gerar o executável.
 
 ## Estrutura

@@ -23,6 +23,7 @@ messagebox.askyesno = lambda *a, **k: True
 
 from app import db
 from app.ui.context import AppContext
+from app.ui.dashboard_tab import DashboardTab
 from app.ui.estoque_tab import EstoqueTab
 from app.ui.historico_tab import HistoricoTab
 from app.ui.itens_tab import ItensTab
@@ -145,6 +146,56 @@ class TestFluxoCompleto(unittest.TestCase):
 
         self.assertEqual(len(hist_tab._resultados), 1)
         self.assertEqual(hist_tab._resultados[0].item_id, item_id)
+
+    def test_categoria_e_unidade_customizadas_viram_sugestao(self):
+        aba = ItensTab(self.root, self.ctx)
+        self.assertNotIn("Nebulizador", aba.combo_categoria["values"])
+        self.assertNotIn("caixa", aba.combo_unidade["values"])
+
+        aba.var_nome.set("Nebulizador Portatil")
+        aba.var_categoria.set("Nebulizador")
+        aba.var_unidade.set("caixa")
+        aba.var_minimo.set("1")
+        aba._salvar_novo()
+
+        # a mesma aba já deve sugerir os novos valores digitados
+        self.assertIn("Nebulizador", aba.combo_categoria["values"])
+        self.assertIn("caixa", aba.combo_unidade["values"])
+
+        # uma aba nova (outro computador/outra sessão) também deve ver a sugestão
+        outra_aba = ItensTab(self.root, self.ctx)
+        self.assertIn("Nebulizador", outra_aba.combo_categoria["values"])
+        self.assertIn("caixa", outra_aba.combo_unidade["values"])
+
+    def test_dashboard_calcula_indicadores_corretamente(self):
+        item_a = db.add_item(self.db_path, "Regulador A", "Regulador de Cilindro", "unidade", 10)
+        item_b = db.add_item(self.db_path, "Regulador B", "Regulador de Cilindro", "unidade", 1)
+        db.add_movimentacao(self.db_path, "ENTRADA", item_a, 5, "Fornecedor", "Deposito",
+                             "", "Maria Silva", "")
+        db.add_movimentacao(self.db_path, "ENTRADA", item_b, 20, "Fornecedor", "Deposito",
+                             "", "Maria Silva", "")
+        db.add_movimentacao(self.db_path, "SAIDA", item_b, 3, "Enfermeiro", "UTI",
+                             "", "Maria Silva", "")
+        db.add_movimentacao(self.db_path, "SAIDA", item_b, 2, "Enfermeiro", "Pronto Socorro",
+                             "", "Maria Silva", "")
+        self.ctx.notify_data_changed()
+
+        # item_a: saldo 5 < minimo 10 -> abaixo do minimo. item_b: saldo 15 >= minimo 1 -> ok
+        self.assertEqual(db.contar_itens_abaixo_minimo(self.db_path), 1)
+
+        totais = db.totais_por_tipo(self.db_path)
+        self.assertEqual(totais["ENTRADA"], 25)
+        self.assertEqual(totais["SAIDA"], 5)
+
+        top_itens = db.top_itens_saida(self.db_path)
+        self.assertEqual(top_itens[0], ("Regulador B", 5))
+
+        consumo = db.consumo_por_setor(self.db_path)
+        self.assertIn(("UTI", 3), consumo)
+        self.assertIn(("Pronto Socorro", 2), consumo)
+
+        dashboard = DashboardTab(self.root, self.ctx)
+        self.assertIn("1 item", dashboard.label_kpi.cget("text"))
 
     def test_desativar_item_some_do_combo_de_movimentacao(self):
         item_id = db.add_item(self.db_path, "Item Antigo", "Outro", "unidade", 0)

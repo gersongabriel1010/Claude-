@@ -2,7 +2,7 @@
 
 Arquivo vivo: registra decisões, estado atual e pendências do projeto
 "Controle de Gases Medicinais". Atualizado a cada etapa da conversa.
-Última atualização: 2026-12-10.
+Última atualização: 2026-12-10 (análise do .exe em uso).
 
 ## O que é o programa
 
@@ -23,10 +23,18 @@ Arquivo vivo: registra decisões, estado atual e pendências do projeto
 
 | Versão | Conteúdo | Situação |
 |---|---|---|
-| 1.0 (original) | Cadastro de itens, movimentação, estoque atual, histórico com filtros e exportação CSV/Excel, configuração do banco | É a que está no GitHub (commit `1d49ca8`, enviada pelo usuário) |
-| 1.1 | + Dashboard (matplotlib: entradas x saídas, top itens, consumo por setor, KPI abaixo do mínimo) + categorias/unidades personalizadas memorizadas | Foi feita e enviada ao usuário, mas o código **não está no GitHub** (ambiente anterior perdido). Falta confirmar se o .exe em uso tem o Dashboard |
+| 1.0 (original) | Cadastro de itens, movimentação, estoque atual, histórico com filtros e exportação CSV/Excel, configuração do banco | Commit `1d49ca8` (enviada pelo usuário) |
+| 1.1 | + Dashboard (matplotlib: entradas x saídas, top itens, consumo por setor, KPI abaixo do mínimo) + categorias/unidades personalizadas memorizadas | **É a versão em uso.** Código restaurado no GitHub em 2026-12-10 |
 
-Tamanho do .exe: ~32 MB sem matplotlib; com Dashboard estimado 90–130 MB.
+Como a v1.1 foi confirmada (2026-12-10): o usuário enviou o .exe em uso.
+O código Python foi extraído do .exe sem executá-lo. A v1.1 foi reconstruída
+a partir do histórico da conversa e comparada módulo a módulo com o .exe:
+mesmas funções, nomes e textos. Diferenças: nenhuma.
+
+Tamanho do .exe em uso: 120 MB. Ele foi gerado com Python 3.14 num ambiente
+com muitos pacotes extras instalados (PyQt5, jedi, cryptography etc., típico
+de Anaconda), e o PyInstaller empacotou tudo junto. Gerando num ambiente
+limpo (venv só com requirements.txt) o .exe deve cair para ~50 MB.
 
 ## Situação do banco real do usuário (lido em 2026-12-10, sem alterar)
 
@@ -64,16 +72,20 @@ Tamanho do .exe: ~32 MB sem matplotlib; com Dashboard estimado 90–130 MB.
 
 ## Perguntas aguardando resposta do usuário
 
-- [ ] OS Arkmeds obrigatória ou opcional? (sugestão: opcional + destaque de
-      saídas sem OS)
 - [ ] Registro de alterações e estorno: sim/não?
-- [ ] O .exe em uso hoje tem o Dashboard?
 - [ ] Aprovar a proposta "Não contado / Inventário" para o estoque negativo.
+- [ ] Saídas antigas sem OS: aceitar como estão e destacar "sem OS" no histórico
+      para completar depois? (a obrigatoriedade vale para saídas novas e edições)
+- [ ] Gerar o próximo .exe em ambiente limpo (venv) para reduzir de 120 MB?
 
 ## Respostas e decisões do usuário
 
 - Linguagem/GUI: Tkinter mantido (usuário dispensou trocar por PyQt).
 - Gráficos do Dashboard: matplotlib (escolha do usuário).
+- **OS Arkmeds é OBRIGATÓRIA em toda saída** (2026-12-10). Consequência:
+  saídas antigas sem OS precisarão ser completadas pela edição de lançamento
+  (o banco atual tem 10 saídas sem OS).
+- Versão em uso confirmada: v1.1 com Dashboard (2026-12-10).
 - Estoque: há itens cuja quantidade é desconhecida; saídas devem continuar
   sendo registráveis sem saber o total (2026-12-10).
 

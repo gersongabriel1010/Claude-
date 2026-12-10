@@ -34,6 +34,13 @@ apenas para comprovar que o processo de empacotamento funciona
 corretamente — para uso real no hospital, gere o `.exe` do Windows
 seguindo os passos acima.
 
+> **Nota sobre o tamanho do arquivo:** por causa dos gráficos do
+> Dashboard (biblioteca matplotlib), o `.exe` no Windows deve ficar em
+> torno de 90–130 MB (contra ~32 MB da versão sem gráficos). Isso não
+> afeta o uso do programa nem exige mais espaço em disco relevante — só
+> pode deixar a abertura do programa alguns segundos mais lenta em
+> computadores mais antigos.
+
 ## 2. Primeira configuração: pasta compartilhada do banco de dados
 
 Todo o sistema é um único arquivo de banco de dados
@@ -66,6 +73,13 @@ computador está enxergando o banco de dados corretamente.
 
 ## 3. Abas do sistema
 
+### Dashboard
+Mostra um resumo visual da situação atual: alerta com a quantidade de
+itens abaixo do estoque mínimo, gráfico de entradas x saídas, ranking dos
+itens mais retirados e ranking de consumo por setor. Um seletor de
+período (7/30/90 dias ou todo o histórico) permite ajustar a janela de
+análise dos gráficos.
+
 ### Estoque Atual
 Mostra a quantidade atual de cada item, calculada automaticamente a
 partir de todo o histórico de entradas e saídas. Itens com quantidade
@@ -88,6 +102,12 @@ Cadastre os equipamentos controlados (nome, categoria, unidade de
 medida e estoque mínimo desejado). Itens podem ser editados ou
 desativados (itens desativados saem das listas de nova movimentação, mas
 o histórico deles é mantido para auditoria).
+
+Os campos **Categoria** e **Unidade de Medida** já vêm com sugestões
+padrão (Fluxômetro, Manômetro, unidade, cilindro, etc.), mas você pode
+digitar livremente um valor novo que não esteja na lista. Uma vez usado,
+esse valor novo passa a aparecer como sugestão também nos próximos
+cadastros, em qualquer computador que use o mesmo banco de dados.
 
 ### Histórico
 Lista todas as movimentações já registradas, com filtros por item, tipo

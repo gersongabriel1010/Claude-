@@ -45,13 +45,13 @@ class ItensTab(ttk.Frame):
 
         ttk.Label(direita, text="Categoria *").grid(row=2, column=0, sticky="w", pady=(0, 2))
         self.var_categoria = tk.StringVar()
-        ttk.Combobox(direita, textvariable=self.var_categoria, width=29,
-                     values=db.CATEGORIAS_PADRAO).grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        self.combo_categoria = ttk.Combobox(direita, textvariable=self.var_categoria, width=29)
+        self.combo_categoria.grid(row=3, column=0, sticky="ew", pady=(0, 8))
 
         ttk.Label(direita, text="Unidade de medida *").grid(row=4, column=0, sticky="w", pady=(0, 2))
         self.var_unidade = tk.StringVar()
-        ttk.Combobox(direita, textvariable=self.var_unidade, width=29,
-                     values=["unidade", "cilindro", "peça", "kit"]).grid(row=5, column=0, sticky="ew", pady=(0, 8))
+        self.combo_unidade = ttk.Combobox(direita, textvariable=self.var_unidade, width=29)
+        self.combo_unidade.grid(row=5, column=0, sticky="ew", pady=(0, 8))
 
         ttk.Label(direita, text="Estoque mínimo desejado *").grid(row=6, column=0, sticky="w", pady=(0, 2))
         self.var_minimo = tk.StringVar(value="0")
@@ -81,6 +81,8 @@ class ItensTab(ttk.Frame):
             self.tree.delete(row)
         try:
             self._itens = self._itens_cache()
+            self.combo_categoria["values"] = db.list_categorias_sugeridas(self.ctx.db_path)
+            self.combo_unidade["values"] = db.list_unidades_sugeridas(self.ctx.db_path)
         except Exception as exc:
             messagebox.showerror("Erro ao carregar itens", str(exc))
             self._itens = []

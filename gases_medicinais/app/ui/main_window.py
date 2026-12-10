@@ -8,6 +8,7 @@ from tkinter import messagebox, ttk
 from app import db
 from app.ui.config_tab import ConfigTab
 from app.ui.context import AppContext
+from app.ui.dashboard_tab import DashboardTab
 from app.ui.estoque_tab import EstoqueTab
 from app.ui.historico_tab import HistoricoTab
 from app.ui.itens_tab import ItensTab
@@ -30,12 +31,14 @@ class MainWindow(ttk.Frame):
         notebook = ttk.Notebook(self)
         notebook.pack(fill="both", expand=True)
 
+        self.dashboard_tab = DashboardTab(notebook, self.ctx)
         self.estoque_tab = EstoqueTab(notebook, self.ctx)
         self.movimentacao_tab = MovimentacaoTab(notebook, self.ctx)
         self.itens_tab = ItensTab(notebook, self.ctx)
         self.historico_tab = HistoricoTab(notebook, self.ctx)
         self.config_tab = ConfigTab(notebook, self.ctx)
 
+        notebook.add(self.dashboard_tab, text="Dashboard")
         notebook.add(self.estoque_tab, text="Estoque Atual")
         notebook.add(self.movimentacao_tab, text="Nova Movimentação")
         notebook.add(self.itens_tab, text="Cadastro de Itens")
